@@ -4,7 +4,7 @@
  * @module @money-pulse/checkout
  */
 
-export const SDK_VERSION = '2.2.0';
+export const SDK_VERSION = '2.2.1';
 
 export interface MoneyPulseConfig {
   /** Votre clé SECRÈTE (mp_live_sk_… ou mp_test_sk_…), côté serveur uniquement. */
@@ -75,7 +75,10 @@ export interface CreatePayoutParams {
 }
 
 export interface PayoutResponse {
+  /** Identifiant du virement (recopié depuis `payoutId` à la création). */
   id: string;
+  /** Nom du champ renvoyé par l'API à la création. */
+  payoutId?: string;
   status: string;
   amount: number;
   currency: string;
@@ -170,6 +173,10 @@ class HttpClient {
   }
 
   async request<T>(method: string, path: string, body?: any, idempotencyKey?: string): Promise<T> {
+    // Un identifiant vide, « . » ou « .. » ferait viser une autre route : l'URL retire ces segments.
+    if (path.split('?')[0].split('/').slice(1).some((s) => s === '' || s === '.' || s === '..')) {
+      throw new MoneyPulseError('Invalid identifier in request path', 'validation_error', 0);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeout);
 
@@ -200,7 +207,17 @@ class HttpClient {
         );
       }
 
-      const text = await res.text().catch(() => '');
+      // Une coupure ou le délai dépassé PENDANT la lecture du corps est une erreur
+      // réseau : jamais un succès vide.
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (err: any) {
+        throw new MoneyPulseError(
+          err?.name === 'AbortError' ? `Request timed out after ${this.timeout} ms` : 'Network error while reading the Money-Pulse response',
+          'network_error', res.status
+        );
+      }
       let json: any = null;
       try { json = text ? JSON.parse(text) : null; } catch { json = null; }
 
@@ -211,7 +228,8 @@ class HttpClient {
           res.status
         );
       }
-      if (text && json === null) throw new MoneyPulseError('Invalid JSON response from Money-Pulse', 'invalid_response', res.status);
+      // Corps vide ou non JSON sur un succès : la ressource attendue est absente.
+      if (json === null) throw new MoneyPulseError('Invalid JSON response from Money-Pulse', 'invalid_response', res.status);
 
       return (json?.data ?? json) as T;
     } finally {
@@ -275,7 +293,10 @@ class PayoutResource {
       if (parts.length) r.lastName = parts.join(' ');
     }
     delete r.name;
-    return this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', { ...rest, recipient: r }, idempotencyKey);
+    const payout = await this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', { ...rest, recipient: r }, idempotencyKey);
+    // L'API renvoie `payoutId` ; le type annonçait `id`, qui restait vide.
+    if (payout && typeof payout === 'object' && !payout.id && payout.payoutId) payout.id = payout.payoutId;
+    return payout;
   }
 
   /** Statut d'un virement par son identifiant (GET /api/v1/payouts/:id/status). */

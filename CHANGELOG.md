@@ -2,6 +2,15 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions : [SemVer](https://semver.org/lang/fr/).
 
+## 2.2.1 — 2026-12-10
+
+Corrections après relecture de la 2.2.0 (non publiée seule : publiez directement la 2.2.1). Aucune méthode retirée.
+
+### Corrigé
+- Un identifiant vide, `.` ou `..` est refusé (`validation_error`) sans appel : l'URL retirait ces segments et l'appel visait une autre route.
+- Une coupure pendant la lecture de la réponse rejette avec `network_error` (avant : la promesse se résolvait avec `null`). Un succès au corps vide rejette avec `invalid_response`.
+- `payouts.create()` renvoie `id` rempli : l'API répond `payoutId`, que le type annonçait sous le nom `id` (resté vide). `payoutId` est aussi exposé.
+
 ## 2.2.0 — 2026-12-10
 
 La 2.1.0 n'a jamais été publiée : son contenu (popup/iframe d'abonnement) est inclus ici.

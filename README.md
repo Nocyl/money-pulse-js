@@ -38,7 +38,7 @@ MoneyPulseCheckout.open({
 </script>
 ```
 
-`onSuccess` côté navigateur ne prouve rien (un visiteur peut l'imiter) : livrez seulement après le webhook signé `payment.succeeded` ou après `mp.payments.retrieve(id)` côté serveur, en vérifiant montant et devise.
+`onSuccess` côté navigateur ne prouve rien (un visiteur peut l'imiter) : livrez seulement après le webhook signé `payment.succeeded`, ou après `mp.payments.retrieve(id)` côté serveur **avec `status === 'completed'`** (un paiement `pending` a déjà le bon montant), en vérifiant aussi montant et devise.
 
 ## Ancien mode (toujours accepté) : clé publique et montant dans la page
 
@@ -60,7 +60,7 @@ const payout = await mp.payouts.create({
   country: 'CI',
   recipient: { phone: '+22507000000', firstName: 'Jean', lastName: 'Kouassi' },
 });
-const status = await mp.payouts.retrieve(payout.id);
+const status = await mp.payouts.retrieve(payout.id); // id = payoutId renvoyé par l'API
 ```
 
 ## Webhooks (vérification de signature)
@@ -71,6 +71,7 @@ Money-Pulse signe chaque webhook : `X-MoneyPulse-Signature` = HMAC-SHA256 hexad�
 import crypto from 'crypto';
 import express from 'express';
 
+const app = express();
 app.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
   const header = String(req.headers['x-moneypulse-signature'] || '');
   const expected = crypto.createHmac('sha256', process.env.MP_WEBHOOK_SECRET!).update(req.body).digest();
@@ -114,6 +115,8 @@ Le SDK ne transporte aucune couleur : la page de paiement applique la charte Mon
 76+ countries, 19 gateways, 55+ currencies. See [docs.money-pulse.org](https://docs.money-pulse.org).
 
 ## Développement
+
+Le paquet publié tourne sur Node 18 ou plus. Pour le **développer** (compilation du fichier navigateur avec Vite 7), il faut Node `^20.19.0` ou `>=22.12.0`.
 
 ```bash
 npm install
