@@ -8,97 +8,93 @@ Official JavaScript/TypeScript SDK for [Money-Pulse](https://money-pulse.org) �
 npm install @money-pulse/checkout
 ```
 
-## Server-side: Create a payment
+> **Deux clés, deux usages.** Clé **publique** (`mp_live_pk_…` / `mp_test_pk_…`) : seulement dans la page, pour `MoneyPulseCheckout`. Clé **secrète** (`mp_live_sk_…` / `mp_test_sk_…`) : seulement sur votre serveur, pour `new MoneyPulse()`. Le SDK refuse toute inversion.
+
+## Recommandé : session de paiement (le montant reste sur votre serveur)
 
 ```typescript
+// Serveur (Node) — clé secrète
 import { MoneyPulse } from '@money-pulse/checkout';
-
 const mp = new MoneyPulse({ apiKey: process.env.MP_SECRET_KEY! });
 
-const payment = await mp.payments.create({
+const session = await mp.checkoutSessions.create({
   amount: 10000,
   currency: 'XOF',
-  country: 'CI',
-  customer: { email: 'client@example.com', phone: '+22507000000' },
-  callbackUrl: 'https://your-site.com/webhook',
-  returnUrl: 'https://your-site.com/thank-you',
+  reference: 'CMD-1234',
+  returnUrl: 'https://your-site.com/thank-you', // domaine déclaré dans votre application
 });
-
-console.log(payment.checkoutUrl); // Redirect customer here
+// Renvoyez session.id (cs_…) à votre page, ou redirigez vers session.url
 ```
 
-## Browser checkout (popup)
-
 ```html
-<script src="https://js.money-pulse.org/v1/checkout.js"></script>
+<!-- Navigateur -->
+<script src="https://sdk.money-pulse.org/v1/checkout.js"></script>
 <script>
 MoneyPulseCheckout.open({
-  publicKey: 'mp_pub_xxx',
-  amount: 5000,
-  currency: 'XOF',
-  onSuccess: (r) => console.log('Paid:', r),
+  sessionId: 'cs_…', // reçu de votre serveur
+  onSuccess: (r) => { /* affichez « merci » ; la preuve du paiement = le webhook */ },
   onError: (e) => console.error(e),
 });
 </script>
 ```
 
-## Payouts
+`onSuccess` côté navigateur ne prouve rien (un visiteur peut l'imiter) : livrez seulement après le webhook signé `payment.succeeded` ou après `mp.payments.retrieve(id)` côté serveur, en vérifiant montant et devise.
+
+## Ancien mode (toujours accepté) : clé publique et montant dans la page
+
+```javascript
+MoneyPulseCheckout.open({
+  publicKey: 'mp_live_pk_…',
+  amount: 5000,
+  currency: 'XOF',
+  onSuccess: (r) => console.log('Paid:', r),
+});
+```
+
+## Payouts (serveur)
 
 ```typescript
 const payout = await mp.payouts.create({
   amount: 50000,
   currency: 'XOF',
   country: 'CI',
-  recipient: {
-    type: 'mobile_money',
-    phone: '+22507000000',
-    name: 'Jean Kouassi',
-  },
+  recipient: { phone: '+22507000000', firstName: 'Jean', lastName: 'Kouassi' },
 });
+const status = await mp.payouts.retrieve(payout.id);
 ```
 
-## Webhooks (signature verification)
+## Webhooks (vérification de signature)
 
-Money-Pulse signs every webhook with HMAC-SHA256 in the `X-MoneyPulse-Signature` header.
+Money-Pulse signe chaque webhook : `X-MoneyPulse-Signature` = HMAC-SHA256 hexadécimal du corps **brut** avec votre secret de webhook. Sur Node, le plus simple est `@moneypulse/node` (`mp.webhooks.constructEvent`). À la main :
 
 ```typescript
 import crypto from 'crypto';
 import express from 'express';
 
-const app = express();
-app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-  const signature = req.headers['x-moneypulse-signature'] as string;
-  const expected = crypto
-    .createHmac('sha256', process.env.MP_WEBHOOK_SECRET!)
-    .update(req.body)
-    .digest('hex');
+app.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
+  const header = String(req.headers['x-moneypulse-signature'] || '');
+  const expected = crypto.createHmac('sha256', process.env.MP_WEBHOOK_SECRET!).update(req.body).digest();
+  const given = /^[0-9a-f]{64}$/i.test(header) ? Buffer.from(header, 'hex') : Buffer.alloc(0);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return res.status(401).end();
 
-  if (signature !== expected) return res.status(401).end();
-
-  const event = JSON.parse(req.body.toString());
-  switch (event.type) {
-    case 'payment.success': /* fulfill order */ break;
-    case 'payment.failed':  /* notify customer */ break;
-    case 'payout.completed':/* mark withdrawal done */ break;
+  const event = JSON.parse(req.body.toString('utf8')); // { event, created, data }
+  // Ignorez une livraison déjà traitée : req.headers['x-moneypulse-delivery-id']
+  switch (event.event) {
+    case 'payment.succeeded': /* vérifiez montant + devise, puis livrez */ break;
+    case 'payment.failed': break;
+    case 'payout.completed': break;
   }
   res.json({ received: true });
 });
 ```
 
-## Mode simulation (no funds, no webhook)
+## Tests sans argent réel
 
-Use `simulate: true` to run end-to-end tests in production without moving money:
+Utilisez vos clés de test (`mp_test_sk_…` / `mp_test_pk_…`). Attention : un champ `simulate: true` placé à la racine de la requête est **ignoré** par l'API (le paiement serait réel en production).
 
-```typescript
-const test = await mp.payments.create({
-  amount: 1000, currency: 'XOF', country: 'CI',
-  customer: { email: 't@t.com' },
-  simulate: true,           // ← no balance change, no webhook fired
-});
-console.log(test.simulated); // true
-```
+## Apparence
 
-Sandbox amount rules: `amount % 100 < 50 → success`, `< 90 → pending`, `≥ 90 → failed`.
+Le SDK ne transporte aucune couleur : la page de paiement applique la charte Money-Pulse (bleu et noir) ou la couleur de votre marque, réglée dans le tableau de bord.
 
 ## Common errors
 
@@ -109,10 +105,21 @@ Sandbox amount rules: `amount % 100 < 50 → success`, `< 90 → pending`, `≥ 
 | `insufficient_balance` | Payout > available merchant balance |
 | `gateway_unavailable` | All gateways failed; retry later |
 | `invalid_signature` | Webhook HMAC mismatch (check secret) |
+| `EMAIL_NOT_VERIFIED` | Le compte propriétaire de la clé n'a pas vérifié son e-mail |
+| `secret_key_required` | Clé publique utilisée là où il faut la clé secrète |
+| `browser_not_allowed` | `new MoneyPulse()` appelé dans un navigateur |
 
 ## Supported coverage
 
 76+ countries, 19 gateways, 55+ currencies. See [docs.money-pulse.org](https://docs.money-pulse.org).
+
+## Développement
+
+```bash
+npm install
+npm test          # construit puis lance les tests (aucun appel réseau)
+npm run build:cdn # fichier navigateur dist/checkout.js (à déposer sur sdk.money-pulse.org)
+```
 
 ## License
 

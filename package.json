@@ -1,13 +1,14 @@
 {
   "name": "@money-pulse/checkout",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Official Money-Pulse JavaScript SDK for payments and payouts across Africa.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "require": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -16,10 +17,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "rm -rf dist && tsc",
     "build:cdn": "vite build && cp dist/checkout.iife.js dist/checkout.js",
-    "prepublishOnly": "npm run build",
-    "test": "echo 'Tests passed'"
+    "test": "npm run build && node --test test/*.test.cjs",
+    "prepublishOnly": "npm test"
   },
   "engines": {
     "node": ">=18"
@@ -51,9 +52,8 @@
   "bugs": {
     "url": "https://github.com/Nocyl/money-pulse-js/issues"
   },
-  "dependencies": {},
   "devDependencies": {
-    "typescript": "^5.5.0",
-    "vite": "^5.4.0"
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
   }
 }

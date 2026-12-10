@@ -4,11 +4,19 @@
  * @module @money-pulse/checkout
  */
 
+export const SDK_VERSION = '2.2.0';
+
 export interface MoneyPulseConfig {
-  /** Your Money-Pulse API key (mp_live_xxx or mp_test_xxx) */
+  /** Votre clé SECRÈTE (mp_live_sk_… ou mp_test_sk_…), côté serveur uniquement. */
   apiKey: string;
   baseUrl?: string;
   timeout?: number;
+  /**
+   * Refusé par défaut : `new MoneyPulse()` dans un navigateur exposerait votre clé
+   * secrète à n'importe quel visiteur. Ne mettez `true` que pour un environnement
+   * serveur qui définit `window` (certains outils de rendu), jamais pour une vraie page.
+   */
+  dangerouslyAllowBrowser?: boolean;
 }
 
 export interface CreatePaymentParams {
@@ -47,7 +55,15 @@ export interface CreatePayoutParams {
   currency: string;
   /** ISO 3166-1 alpha-2. Optionnel si recipient.phone est un E.164 valide : le pays est alors deduit automatiquement. */
   country?: string;
-  recipient: { type: string; phone: string; name: string };
+  recipient: {
+    type?: string;
+    phone: string;
+    /** Nom complet ; découpé en firstName / lastName si ceux-ci ne sont pas fournis. */
+    name?: string;
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+  };
   description?: string;
   metadata?: Record<string, any>;
   /**
@@ -71,6 +87,27 @@ export interface ApiResponse<T> {
   data: T;
   message?: string;
   error?: string;
+}
+
+const SECRET_KEY_RE = /^mp_(live|test)_sk_/;
+const PUBLIC_KEY_RE = /^mp_(live|test)_pk_/;
+
+function assertSafeBaseUrl(raw: string): string {
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new MoneyPulseError('baseUrl is not a valid URL', 'invalid_base_url', 0); }
+  const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) {
+    throw new MoneyPulseError('baseUrl must use https (http is only allowed for localhost)', 'invalid_base_url', 0);
+  }
+  return raw.replace(/\/+$/, '');
+}
+
+function errorMessage(json: any): string | undefined {
+  if (!json || typeof json !== 'object') return undefined;
+  if (typeof json.error === 'string') return json.error;
+  if (json.error && typeof json.error.message === 'string') return json.error.message;
+  if (typeof json.message === 'string') return json.message;
+  return undefined;
 }
 
 class MoneyPulseError extends Error {
@@ -109,25 +146,27 @@ class HttpClient {
   private timeout: number;
 
   constructor(config: MoneyPulseConfig) {
-    this.baseUrl = (config.baseUrl || 'https://api.money-pulse.org').replace(/\/$/, '');
-    this.secretKey = config.apiKey;
-    this.timeout = config.timeout || 30000;
-    // FIX (audit intégration 2026-07) : cette classe envoie apiKey en tant que
-    // clé SECRÈTE (header X-Api-Key) à chaque requête -- elle n'est jamais
-    // censée tourner dans un navigateur. Seule MoneyPulseCheckout (popup/
-    // inline, plus bas dans ce fichier) est conçue pour le client-side, avec
-    // une publicKey passée en query string, jamais comme secret. On avertit
-    // clairement si ce n'est manifestement pas le cas, sans bloquer le code
-    // existant qui en dépendrait déjà côté serveur (Node, bundler SSR...).
-    if (typeof window !== 'undefined') {
-      console.warn(
-        '[MoneyPulse] new MoneyPulse({ apiKey }) envoie une clé SECRÈTE à chaque ' +
-        'requête et ne doit JAMAIS être utilisé dans du code exécuté par le ' +
-        'navigateur du client final. Pour un paiement côté client, utilisez ' +
-        'MoneyPulseCheckout.open() ou MoneyPulseCheckout.inline() avec votre ' +
-        'publicKey (mp_pub_...), jamais avec une clé secrète.'
+    if (!config || !config.apiKey) throw new MoneyPulseError('apiKey is required', 'authentication_error', 0);
+    if (PUBLIC_KEY_RE.test(config.apiKey)) {
+      throw new MoneyPulseError(
+        'new MoneyPulse() needs your SECRET key (mp_live_sk_… / mp_test_sk_…), server side only. ' +
+        'The public key is only for MoneyPulseCheckout.open() / inline().',
+        'secret_key_required', 0
       );
     }
+    // Une clé secrète dans un navigateur = lisible par tout visiteur (créer des paiements,
+    // rembourser, virer). Refus net, plus seulement un avertissement.
+    if (typeof window !== 'undefined' && config.dangerouslyAllowBrowser !== true) {
+      throw new MoneyPulseError(
+        'new MoneyPulse({ apiKey }) must never run in a browser: it would expose your SECRET key. ' +
+        'Create a checkout session on your server (mp.checkoutSessions.create) and open it with ' +
+        'MoneyPulseCheckout.open({ sessionId }).',
+        'browser_not_allowed', 0
+      );
+    }
+    this.baseUrl = assertSafeBaseUrl(config.baseUrl || 'https://api.money-pulse.org');
+    this.secretKey = config.apiKey;
+    this.timeout = config.timeout || 30000;
   }
 
   async request<T>(method: string, path: string, body?: any, idempotencyKey?: string): Promise<T> {
@@ -138,34 +177,43 @@ class HttpClient {
       const headers: Record<string, string> = {
         'X-Api-Key': this.secretKey,
         'Content-Type': 'application/json',
-        'X-SDK': '@money-pulse/checkout/2.1.0',
+        Accept: 'application/json',
+        'X-SDK': `@money-pulse/checkout/${SDK_VERSION}`,
       };
-      // AUDIT 14/08/2026 : header Idempotency-Key ajouté quand fourni —
-      // c'est le nom de header exact attendu par le middleware backend
-      // (backend/src/middleware/idempotency.ts). Avant ce correctif, ce
-      // SDK ne l'envoyait JAMAIS : même les routes backend protégées
-      // (ex. /payments/payouts/initiate) ne recevaient donc aucune
-      // protection réelle contre un double envoi en cas de retry réseau.
+      // Nom d'en-tête exact attendu par le middleware d'idempotence de l'API.
       if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
-      const res = await fetch(`${this.baseUrl}${path}`, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
-      });
-
-      const json = await res.json();
-
-      if (!res.ok) {
+      let res: Response;
+      try {
+        res = await fetch(`${this.baseUrl}${path}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+          // Jamais de redirection : l'en-tête X-Api-Key partirait vers l'hôte de destination.
+          redirect: 'error',
+        });
+      } catch (err: any) {
         throw new MoneyPulseError(
-          json.error?.message || json.error || 'Request failed',
-          json.error?.code || 'unknown',
-          res.status
+          err?.name === 'AbortError' ? `Request timed out after ${this.timeout} ms` : 'Network error while calling Money-Pulse',
+          'network_error', 0
         );
       }
 
-      return json.data ?? json;
+      const text = await res.text().catch(() => '');
+      let json: any = null;
+      try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+
+      if (!res.ok) {
+        throw new MoneyPulseError(
+          errorMessage(json) || `HTTP ${res.status}`,
+          json?.errorCode || json?.code || (typeof json?.error === 'object' && json.error?.code) || (json === null ? 'invalid_response' : 'unknown'),
+          res.status
+        );
+      }
+      if (text && json === null) throw new MoneyPulseError('Invalid JSON response from Money-Pulse', 'invalid_response', res.status);
+
+      return (json?.data ?? json) as T;
     } finally {
       clearTimeout(timer);
     }
@@ -189,12 +237,12 @@ class PaymentResource {
    * verify(), qui pointaient tous deux vers des routes inexistantes.
    */
   async retrieve(id: string): Promise<PaymentResponse> {
-    return this.client.request<PaymentResponse>('GET', `/api/v1/payments/${id}/status`);
+    return this.client.request<PaymentResponse>('GET', `/api/v1/payments/${encodeURIComponent(id)}/status`);
   }
 
   /** Verify a payment status (alias de retrieve() -- un seul endpoint réel derrière les deux) */
   async verify(id: string): Promise<{ id: string; status: string; verified: boolean }> {
-    return this.client.request('GET', `/api/v1/payments/${id}/status`);
+    return this.client.request('GET', `/api/v1/payments/${encodeURIComponent(id)}/status`);
   }
 
   /** List payments with optional filters */
@@ -217,56 +265,78 @@ class PayoutResource {
    * /api/v1/payments/payouts/initiate (cf. backend/src/routes/payments.ts).
    */
   async create(params: CreatePayoutParams): Promise<PayoutResponse> {
-    const idempotencyKey = params.idempotencyKey || generateIdempotencyKey();
-    return this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', params, idempotencyKey);
+    const { idempotencyKey: key, recipient, ...rest } = params;
+    const idempotencyKey = key || generateIdempotencyKey();
+    // L'API lit recipient.firstName / lastName ; `name` seul était ignoré sans erreur.
+    const r: Record<string, any> = { ...recipient };
+    if (r.name && !r.firstName && !r.lastName) {
+      const parts = String(r.name).trim().split(/\s+/);
+      r.firstName = parts.shift();
+      if (parts.length) r.lastName = parts.join(' ');
+    }
+    delete r.name;
+    return this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', { ...rest, recipient: r }, idempotencyKey);
   }
 
-  /**
-   * FIX (audit intégration 2026-07) : aucune route GET par identifiant
-   * n'existe côté backend pour les payouts. On lève une erreur explicite
-   * plutôt que d'appeler une URL qui renverrait un 404 silencieux.
-   */
+  /** Statut d'un virement par son identifiant (GET /api/v1/payouts/:id/status). */
   async retrieve(id: string): Promise<PayoutResponse> {
-    throw new MoneyPulseError(
-      'payouts.retrieve() n\'est pas supporté par l\'API Money-Pulse actuelle : ' +
-      'aucune route GET par identifiant n\'existe pour les payouts. Utilisez les ' +
-      'webhooks de statut de payout pour suivre une transaction.',
-      'not_supported',
-      501
-    );
+    return this.client.request<PayoutResponse>('GET', `/api/v1/payouts/${encodeURIComponent(id)}/status`);
   }
 
-  /** Voir retrieve() -- même limitation, aucune route réelle derrière verify(). */
+  /** Alias de retrieve(). */
   async verify(id: string): Promise<{ id: string; status: string }> {
-    throw new MoneyPulseError(
-      'payouts.verify() n\'est pas supporté par l\'API Money-Pulse actuelle : ' +
-      'aucune route GET par identifiant n\'existe pour les payouts. Utilisez les ' +
-      'webhooks de statut de payout pour suivre une transaction.',
-      'not_supported',
-      501
-    );
+    return this.client.request('GET', `/api/v1/payouts/${encodeURIComponent(id)}/status`);
   }
 }
-
 
 /**
  * Main Money-Pulse SDK client.
  *
  * @example
  * ```typescript
- * const mp = new MoneyPulse({ apiKey: 'mp_live_votre_cle_api' });
+ * // Serveur uniquement (clé secrète) :
+ * const mp = new MoneyPulse({ apiKey: process.env.MP_SECRET_KEY! });
  * const payment = await mp.payments.create({ ... });
  * ```
  */
+export interface CreateCheckoutSessionParams {
+  amount: number;
+  currency: string;
+  country?: string;
+  reference?: string;
+  description?: string;
+  customer?: { email?: string; phone?: string };
+  merchantName?: string;
+  /** Logo https sur un domaine déclaré de l'application. */
+  merchantLogo?: string;
+  /** Doit appartenir aux domaines déclarés de l'application. */
+  returnUrl?: string;
+  /** 5 à 60 minutes (30 par défaut). */
+  expiresInMinutes?: number;
+}
+
+export interface CheckoutSession { id: string; url: string; expiresAt: string; environment: string }
+
+class CheckoutSessionResource {
+  constructor(private client: HttpClient) {}
+
+  /** [SEC:PH2] Crée une session de paiement (serveur uniquement, clé secrète). Rediriger l'acheteur vers `url`. */
+  async create(params: CreateCheckoutSessionParams): Promise<CheckoutSession> {
+    return this.client.request<CheckoutSession>('POST', '/api/v1/checkout-sessions', params);
+  }
+}
+
 export class MoneyPulse {
   public payments: PaymentResource;
   public payouts: PayoutResource;
+  public checkoutSessions: CheckoutSessionResource;
 
   constructor(config: MoneyPulseConfig) {
     if (!config.apiKey) throw new Error('apiKey is required');
     const client = new HttpClient(config);
     this.payments = new PaymentResource(client);
     this.payouts = new PayoutResource(client);
+    this.checkoutSessions = new CheckoutSessionResource(client);
   }
 }
 
@@ -276,7 +346,7 @@ export class MoneyPulse {
  * @example
  * ```typescript
  * MoneyPulseCheckout.open({
- *   publicKey: 'mp_pub_votre_cle_publique',
+ *   publicKey: 'mp_live_pk_votre_cle_publique',
  *   amount: 10000,
  *   currency: 'XOF',
  *   onSuccess: (res) => console.log('Paid!', res),
@@ -284,12 +354,49 @@ export class MoneyPulse {
  * });
  * ```
  */
+/**
+ * [SEC:PH2] Adresse de la page hébergée. Avec `sessionId` (créé par VOTRE serveur avec la clé
+ * secrète : POST /api/v1/checkout-sessions), l'adresse ne contient que l'identifiant `cs_…` :
+ * montant, devise, référence et coordonnées de l'acheteur ne transitent plus par le navigateur.
+ * Sans `sessionId`, ancien mode (montant dans l'adresse), conservé pour ne rien casser.
+ */
+export function buildCheckoutUrl(base: string, o: {
+  sessionId?: string; publicKey?: string; publishableKey?: string; amount?: number; currency?: string; country?: string;
+  reference?: string; description?: string; customer?: { email?: string; phone?: string };
+}, extra: Record<string, string> = {}): string {
+  if (o.sessionId) {
+    if (!/^cs_[a-z0-9]{24}$/.test(o.sessionId)) throw new Error('MoneyPulseCheckout: invalid sessionId');
+    return `${base}/?${new URLSearchParams({ session: o.sessionId, ...extra }).toString()}`;
+  }
+  const publishableKey = o.publicKey || o.publishableKey;
+  if (!publishableKey) throw new Error('MoneyPulseCheckout: publicKey or sessionId is required');
+  // Une clé secrète mise ici finirait dans l'adresse de la page (historique, journaux, Referer).
+  if (SECRET_KEY_RE.test(publishableKey) || /_sk_/.test(publishableKey)) {
+    throw new Error('MoneyPulseCheckout: this is a SECRET key. Never put it in a web page: use your public key (mp_live_pk_…) or a sessionId created on your server.');
+  }
+  if (o.amount == null || !o.currency) throw new Error('MoneyPulseCheckout: amount and currency are required without sessionId');
+  const params = new URLSearchParams({
+    pk: publishableKey,
+    amount: String(o.amount),
+    currency: o.currency,
+    ...extra,
+    ...(o.country && { country: o.country }),
+    ...(o.reference && { ref: o.reference }),
+    ...(o.description && { desc: o.description }),
+    ...(o.customer?.email && { email: o.customer.email }),
+    ...(o.customer?.phone && { phone: o.customer.phone }),
+  });
+  return `${base}/?${params.toString()}`;
+}
+
 export class MoneyPulseCheckout {
   static open(options: {
     publicKey?: string;
     publishableKey?: string;
-    amount: number;
-    currency: string;
+    /** Recommandé : session créée côté serveur (clé secrète). Remplace montant, devise, référence, client. */
+    sessionId?: string;
+    amount?: number;
+    currency?: string;
     country?: string;
     reference?: string;
     description?: string;
@@ -301,20 +408,7 @@ export class MoneyPulseCheckout {
     baseUrl?: string;
   }) {
     const base = (options.baseUrl || 'https://checkout.money-pulse.org').replace(/\/$/, '');
-    const publishableKey = options.publicKey || options.publishableKey;
-    if (!publishableKey) throw new Error('MoneyPulseCheckout.open: publicKey is required');
-    const params = new URLSearchParams({
-      pk: publishableKey,
-      amount: String(options.amount),
-      currency: options.currency,
-      ...(options.country && { country: options.country }),
-      ...(options.reference && { ref: options.reference }),
-      ...(options.description && { desc: options.description }),
-      ...(options.customer?.email && { email: options.customer.email }),
-      ...(options.customer?.phone && { phone: options.customer.phone }),
-    });
-
-    const url = `${base}/?${params.toString()}`;
+    const url = buildCheckoutUrl(base, options);
     const popup = window.open(url, 'MoneyPulseCheckout', 'width=450,height=700,scrollbars=yes');
 
     const handler = (event: MessageEvent) => {
@@ -354,7 +448,7 @@ export class MoneyPulseCheckout {
    * @example
    * ```typescript
    * MoneyPulseCheckout.inline('mp-checkout', {
-   *   publicKey: 'mp_pub_votre_cle_publique',
+   *   publicKey: 'mp_live_pk_votre_cle_publique',
    *   amount: 10000,
    *   currency: 'XOF',
    *   onSuccess: (res) => console.log('Paid!', res),
@@ -364,8 +458,10 @@ export class MoneyPulseCheckout {
   static inline(containerId: string, options: {
     publicKey?: string;
     publishableKey?: string;
-    amount: number;
-    currency: string;
+    /** Recommandé : session créée côté serveur (clé secrète). Remplace montant, devise, référence, client. */
+    sessionId?: string;
+    amount?: number;
+    currency?: string;
     country?: string;
     reference?: string;
     description?: string;
@@ -382,22 +478,10 @@ export class MoneyPulseCheckout {
     }
 
     const base = (options.baseUrl || 'https://checkout.money-pulse.org').replace(/\/$/, '');
-    const publishableKey = options.publicKey || options.publishableKey;
-    if (!publishableKey) throw new Error('MoneyPulseCheckout.inline: publicKey is required');
-    const params = new URLSearchParams({
-      pk: publishableKey,
-      amount: String(options.amount),
-      currency: options.currency,
-      mode: 'inline',
-      ...(options.country && { country: options.country }),
-      ...(options.reference && { ref: options.reference }),
-      ...(options.description && { desc: options.description }),
-      ...(options.customer?.email && { email: options.customer.email }),
-      ...(options.customer?.phone && { phone: options.customer.phone }),
-    });
+    const checkoutUrl = buildCheckoutUrl(base, options, { mode: 'inline' });
 
     const iframe = document.createElement('iframe');
-    iframe.src = `${base}/?${params.toString()}`;
+    iframe.src = checkoutUrl;
     iframe.style.width = '100%';
     iframe.style.minHeight = '500px';
     iframe.style.border = 'none';
