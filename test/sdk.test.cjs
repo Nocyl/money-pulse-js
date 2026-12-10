@@ -143,3 +143,23 @@ test('serveur : virement, le nom du bénéficiaire est envoyé en firstName/last
   assert.equal(calls[0].body.recipient.lastName, 'Kouassi Yao');
   assert.ok(calls[0].headers['Idempotency-Key']);
 });
+
+test('serveur : coupure pendant la lecture du corps = erreur réseau (jamais un succès vide)', async () => {
+  replies.push(() => {
+    const body = new ReadableStream({ start(c) { c.error(new Error('socket hang up')); } });
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  await assert.rejects(new MoneyPulse({ apiKey: SK }).payments.retrieve('tx_1'), (e) => e instanceof MoneyPulseError && e.code === 'network_error');
+});
+
+test('serveur : réponse 200 vide = invalid_response (pas null)', async () => {
+  replies.push(reply(200, ''));
+  await assert.rejects(new MoneyPulse({ apiKey: SK }).payouts.retrieve('po_1'), (e) => e instanceof MoneyPulseError && e.code === 'invalid_response');
+});
+
+test('serveur : virement créé, payoutId de l\'API recopié dans id', async () => {
+  replies.push(reply(201, { success: true, data: { payoutId: 'po_9', status: 'pending', amount: 1000, currency: 'XOF' } }));
+  const p = await new MoneyPulse({ apiKey: SK }).payouts.create({ amount: 1000, currency: 'XOF', recipient: { phone: '+2250700000000' } });
+  assert.equal(p.payoutId, 'po_9');
+  assert.equal(p.id, 'po_9');
+});

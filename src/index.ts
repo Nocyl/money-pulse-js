@@ -75,7 +75,10 @@ export interface CreatePayoutParams {
 }
 
 export interface PayoutResponse {
+  /** Identifiant du virement (recopié depuis `payoutId` à la création). */
   id: string;
+  /** Nom du champ renvoyé par l'API à la création. */
+  payoutId?: string;
   status: string;
   amount: number;
   currency: string;
@@ -200,7 +203,17 @@ class HttpClient {
         );
       }
 
-      const text = await res.text().catch(() => '');
+      // Une coupure ou le délai dépassé PENDANT la lecture du corps est une erreur
+      // réseau : jamais un succès vide.
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (err: any) {
+        throw new MoneyPulseError(
+          err?.name === 'AbortError' ? `Request timed out after ${this.timeout} ms` : 'Network error while reading the Money-Pulse response',
+          'network_error', res.status
+        );
+      }
       let json: any = null;
       try { json = text ? JSON.parse(text) : null; } catch { json = null; }
 
@@ -211,7 +224,8 @@ class HttpClient {
           res.status
         );
       }
-      if (text && json === null) throw new MoneyPulseError('Invalid JSON response from Money-Pulse', 'invalid_response', res.status);
+      // Corps vide ou non JSON sur un succès : la ressource attendue est absente.
+      if (json === null) throw new MoneyPulseError('Invalid JSON response from Money-Pulse', 'invalid_response', res.status);
 
       return (json?.data ?? json) as T;
     } finally {
@@ -275,7 +289,10 @@ class PayoutResource {
       if (parts.length) r.lastName = parts.join(' ');
     }
     delete r.name;
-    return this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', { ...rest, recipient: r }, idempotencyKey);
+    const payout = await this.client.request<PayoutResponse>('POST', '/api/v1/payments/payouts/initiate', { ...rest, recipient: r }, idempotencyKey);
+    // L'API renvoie `payoutId` ; le type annonçait `id`, qui restait vide.
+    if (payout && typeof payout === 'object' && !payout.id && payout.payoutId) payout.id = payout.payoutId;
+    return payout;
   }
 
   /** Statut d'un virement par son identifiant (GET /api/v1/payouts/:id/status). */
