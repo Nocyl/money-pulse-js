@@ -4,7 +4,7 @@
  * @module @money-pulse/checkout
  */
 
-export const SDK_VERSION = '2.2.0';
+export const SDK_VERSION = '2.2.1';
 
 export interface MoneyPulseConfig {
   /** Votre clé SECRÈTE (mp_live_sk_… ou mp_test_sk_…), côté serveur uniquement. */
