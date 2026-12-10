@@ -163,3 +163,11 @@ test('serveur : virement créé, payoutId de l\'API recopié dans id', async () 
   assert.equal(p.payoutId, 'po_9');
   assert.equal(p.id, 'po_9');
 });
+
+test('serveur : identifiant « . » ou « .. » refusé sans appel', async () => {
+  const mp = new MoneyPulse({ apiKey: SK });
+  for (const bad of ['.', '..', '']) {
+    await assert.rejects(mp.payouts.retrieve(bad), (e) => e instanceof MoneyPulseError && e.code === 'validation_error', JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 0);
+});

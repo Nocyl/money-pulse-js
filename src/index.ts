@@ -173,6 +173,10 @@ class HttpClient {
   }
 
   async request<T>(method: string, path: string, body?: any, idempotencyKey?: string): Promise<T> {
+    // Un identifiant vide, « . » ou « .. » ferait viser une autre route : l'URL retire ces segments.
+    if (path.split('?')[0].split('/').slice(1).some((s) => s === '' || s === '.' || s === '..')) {
+      throw new MoneyPulseError('Invalid identifier in request path', 'validation_error', 0);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeout);
 
