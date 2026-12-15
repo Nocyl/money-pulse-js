@@ -10,16 +10,16 @@ const SK = 'mp_test_sk_' + 'a'.repeat(64);
 const PK = 'mp_test_pk_' + 'b'.repeat(64);
 const CS = 'cs_' + 'a1b2c3d4e5f6a1b2c3d4e5f6';
 
-let calls, replies, opened, listeners;
+let calls, replies, opened, listeners, popups;
 const realFetch = globalThis.fetch;
 
 function reply(status, body, type = 'application/json') {
   return () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': type } });
 }
 function fakeWindow() {
-  opened = []; listeners = [];
+  opened = []; listeners = []; popups = [];
   globalThis.window = {
-    open: (url) => { opened.push(url); return { closed: true }; },
+    open: (url) => { opened.push(url); const p = { closed: true }; popups.push(p); return p; },
     addEventListener: (t, h) => listeners.push(h),
     removeEventListener: (t, h) => { listeners = listeners.filter((x) => x !== h); },
   };
@@ -80,7 +80,18 @@ test('popup : un message venant d\'une autre origine est ignoré', () => {
   MoneyPulseCheckout.open({ publicKey: PK, amount: 1000, currency: 'XOF', onSuccess: () => ok++ });
   for (const h of listeners) h({ origin: 'https://evil.example', data: { type: 'mp:success' } });
   assert.equal(ok, 0);
-  for (const h of [...listeners]) h({ origin: 'https://checkout.money-pulse.org', data: { type: 'mp:success', data: {} } });
+  // Règle durcie (10/12) : le message doit aussi venir de la fenêtre ouverte par le SDK (event.source).
+  for (const h of [...listeners]) h({ origin: 'https://checkout.money-pulse.org', source: popups[0], data: { type: 'mp:success', data: {} } });
+  assert.equal(ok, 1);
+});
+
+test('popup : un message de la bonne origine mais d\'une autre fenêtre est ignoré', () => {
+  fakeWindow();
+  let ok = 0;
+  MoneyPulseCheckout.open({ sessionId: CS, onSuccess: () => ok++ });
+  for (const h of [...listeners]) h({ origin: 'https://checkout.money-pulse.org', source: {}, data: { type: 'mp:success', data: {} } });
+  assert.equal(ok, 0);
+  for (const h of [...listeners]) h({ origin: 'https://checkout.money-pulse.org', source: popups[0], data: { type: 'mp:success', data: {} } });
   assert.equal(ok, 1);
 });
 
