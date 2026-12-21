@@ -6,6 +6,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions : [S
 
 Corrections après relecture de la 2.2.0 (non publiée seule : publiez directement la 2.2.1). Aucune méthode retirée.
 
+### Sécurité
+- Fenêtre de paiement (popup) : un message n'est accepté que s'il vient de la fenêtre ouverte par le SDK (`event.source`), en plus de l'origine. Une autre fenêtre du même site ne peut plus annoncer un faux paiement réussi. Déjà le cas pour le mode intégré (iframe).
+
 ### Corrigé
 - Un identifiant vide, `.` ou `..` est refusé (`validation_error`) sans appel : l'URL retirait ces segments et l'appel visait une autre route.
 - Une coupure pendant la lecture de la réponse rejette avec `network_error` (avant : la promesse se résolvait avec `null`). Un succès au corps vide rejette avec `invalid_response`.

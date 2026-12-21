@@ -434,6 +434,8 @@ export class MoneyPulseCheckout {
 
     const handler = (event: MessageEvent) => {
       if (event.origin !== base) return;
+      // Seule la fenêtre ouverte par le SDK peut annoncer un paiement (même origine ne suffit pas).
+      if (event.source !== popup) return;
       const payload = event.data || {};
       const { type, data } = payload;
       if (type === 'mp:ready') {
@@ -556,6 +558,8 @@ export class MoneyPulseCheckout {
 
     const handler = (event: MessageEvent) => {
       if (event.origin !== base) return;
+      // Seule la fenêtre ouverte par le SDK peut annoncer un paiement (même origine ne suffit pas).
+      if (event.source !== popup) return;
       const payload = event.data || {};
       const { type, data } = payload;
       if (type === 'mp:ready') { options.onReady?.(); return; }
